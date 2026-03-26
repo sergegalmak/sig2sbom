@@ -180,6 +180,105 @@ def save_signature_file(sig_bytes: bytes, sig_raw: str, sig_path: str,
     print(f"Signature extracted to: {sig_path}")
 
 
+# ── Interactive console UI ────────────────────────────────────────────
+
+def _pick_file(prompt: str, must_exist: bool = True) -> str:
+    """Prompt the user to enter a file path, with basic validation."""
+    while True:
+        path = input(f"  {prompt}: ").strip()
+        if not path:
+            print("    (cancelled)")
+            return ""
+        path = os.path.expanduser(path)
+        if must_exist and not os.path.isfile(path):
+            print(f"    File not found: {path}")
+            continue
+        return path
+
+
+def _pick_choice(prompt: str, options: list[str], default: str) -> str:
+    """Let the user pick from a numbered list."""
+    print(f"  {prompt} (default: {default}):")
+    for i, opt in enumerate(options, 1):
+        marker = " *" if opt == default else ""
+        print(f"    {i}. {opt}{marker}")
+    raw = input("  Enter number or press Enter for default: ").strip()
+    if not raw:
+        return default
+    try:
+        idx = int(raw) - 1
+        if 0 <= idx < len(options):
+            return options[idx]
+    except ValueError:
+        if raw in options:
+            return raw
+    print(f"    Invalid choice, using default: {default}")
+    return default
+
+
+def interactive_mode() -> None:
+    """Interactive console menu when no CLI arguments are given."""
+    print()
+    print("╔══════════════════════════════════════════════╗")
+    print("║   Sig ↔ SBOM  (CycloneDX 1.6)              ║")
+    print("╠══════════════════════════════════════════════╣")
+    print("║  1. Add signature to SBOM                   ║")
+    print("║  2. Extract signature from SBOM             ║")
+    print("║  0. Exit                                    ║")
+    print("╚══════════════════════════════════════════════╝")
+    print()
+
+    choice = input("Select action [1/2/0]: ").strip()
+
+    if choice == "1":
+        print("\n── Add signature to SBOM ──")
+        sbom_file = _pick_file("SBOM file (.json)", must_exist=True)
+        if not sbom_file:
+            return
+        sig_file = _pick_file("Signature file (.sig)", must_exist=True)
+        if not sig_file:
+            return
+        algorithm = _pick_choice("Algorithm", SUPPORTED_ALGORITHMS, "ES256")
+
+        sbom = load_sbom(sbom_file)
+        sig_bytes = read_signature_file(sig_file)
+        signature = build_signature_section(sig_bytes, algorithm)
+        add_signature_to_sbom(sbom, signature)
+        save_sbom(sbom, sbom_file)
+
+        print(f"\n  ✓ Signature added ({len(sig_bytes)} bytes, {algorithm})")
+
+    elif choice == "2":
+        print("\n── Extract signature from SBOM ──")
+        sbom_file = _pick_file("SBOM file (.json)", must_exist=True)
+        if not sbom_file:
+            return
+        sig_file = _pick_file("Save signature to", must_exist=False)
+        if not sig_file:
+            return
+        fmt = _pick_choice("Output format", ["raw", "binary", "base64"], "raw")
+
+        sbom = load_sbom(sbom_file)
+        signature = extract_signature_from_sbom(sbom)
+        sig_raw = signature["value"]
+        sig_bytes = signature_value_to_bytes(signature)
+        save_signature_file(sig_bytes, sig_raw, sig_file, fmt)
+
+        algo = signature.get("algorithm", "unknown")
+
+        # Restore SBOM
+        del sbom["signature"]
+        save_sbom(sbom, sbom_file)
+
+        print(f"\n  ✓ Signature extracted ({len(sig_bytes)} bytes, {algo}, {fmt})")
+        print(f"  ✓ SBOM restored to original state")
+
+    elif choice == "0":
+        print("Bye.")
+    else:
+        print("Unknown choice.")
+
+
 # ── CLI ──────────────────────────────────────────────────────────────
 
 def parse_args() -> argparse.Namespace:
@@ -266,8 +365,18 @@ def cmd_extract_sig(args: argparse.Namespace) -> None:
     print(f"  Size      : {len(sig_bytes)} bytes")
     print(f"  Format    : {args.sig_format}")
 
+    # Remove the signature section and restore the SBOM to its original state
+    del sbom["signature"]
+    save_sbom(sbom, args.sbom)
+    print("SBOM restored to original state (signature section removed).")
+
 
 def main() -> None:
+    # No arguments → launch interactive console UI
+    if len(sys.argv) == 1:
+        interactive_mode()
+        return
+
     args = parse_args()
 
     if args.command == "add-sig":
